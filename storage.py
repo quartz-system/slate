@@ -50,6 +50,13 @@ class Disk:
     identity: str
     size: int
     blocked: str = ""
+    sequence: str = ""
+    logical_sector: str = ""
+    partitions: tuple = ()
+
+    def fingerprint(self):
+        return (self.path, self.identity, self.size, self.sequence,
+                self.logical_sector, self.partitions)
 
     @property
     def label(self):
@@ -67,7 +74,7 @@ def list_disks():
         size = read(entry / "size")
         if not identity or identity != device_id(node) or not size.isdigit() or size == "0":
             continue
-        parts = [child for child in entry.iterdir() if (child / "partition").exists()]
+        parts = sorted(child for child in entry.iterdir() if (child / "partition").exists())
         reason = ""
         if read(entry / "ro") != "0":
             reason = "Read-only disk"
@@ -76,7 +83,9 @@ def list_disks():
         elif any(list((item / "holders").glob("*")) for item in [entry, *parts]):
             reason = "Disk is in use by another storage device"
         model = read(entry / "device/model", entry.name)
-        disks.append(Disk(model or entry.name, str(node), identity, int(size) * 512, reason))
+        geometry = tuple((part.name, read(part / "start"), read(part / "size")) for part in parts)
+        disks.append(Disk(model or entry.name, str(node), identity, int(size) * 512, reason,
+                          read(entry / "diskseq"), read(entry / "queue/logical_block_size"), geometry))
     return disks
 
 
@@ -94,8 +103,7 @@ class DiskPlan:
         if filesystem not in allowed:
             raise ValueError("That filesystem is unavailable for this operation.")
         current = next((disk for disk in (inventory or list_disks)()
-                        if (disk.path, disk.identity, disk.size) ==
-                        (selected.path, selected.identity, selected.size)), None)
+                        if disk.fingerprint() == selected.fingerprint()), None)
         if current is None:
             raise ValueError("The selected disk changed. Refresh the disk list.")
         if current.blocked:

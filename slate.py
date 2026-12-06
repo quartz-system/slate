@@ -12,6 +12,9 @@ import subprocess
 import sys
 
 from storage import DiskPlan, list_disks
+from coordinator import SystemDeclaration, plan_system, release_fingerprint, revalidate_plan
+from install_disk import apply_disk
+from update_system import deployment_action, installed_disk, stage_retained
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,27 @@ def main():
     disk_parser.add_argument("device")
     disk_parser.add_argument("--operation", choices=("entire-disk", "format-disk"), default="entire-disk")
     disk_parser.add_argument("--filesystem", choices=("btrfs", "ext4", "exfat"), default="btrfs")
+    system_parser = commands.add_parser("system-plan", help="read system.scm and print a read-only disk plan")
+    system_parser.add_argument("configuration", type=Path)
+    system_parser.add_argument("--release-dir", type=Path)
+    system_parser.add_argument("--review-text", action="store_true",
+                               help="print only the review for a graphical client")
+    verify_parser = commands.add_parser("verify-plan", help="recheck a reviewed plan against current inputs")
+    verify_parser.add_argument("plan", type=Path)
+    verify_parser.add_argument("--release-dir", type=Path)
+    disk_apply = commands.add_parser("apply-system", help="apply an approved whole-disk QEMU plan")
+    disk_apply.add_argument("plan", type=Path)
+    disk_apply.add_argument("--release-dir", type=Path, required=True)
+    disk_apply.add_argument("--busybox", type=Path, required=True)
+    disk_apply.add_argument("--confirm", required=True, help="the plan ID shown at review")
+    update_parser = commands.add_parser("stage-system", help="stage a retained base release")
+    update_parser.add_argument("configuration", type=Path)
+    update_parser.add_argument("--release-dir", type=Path, required=True)
+    update_parser.add_argument("--busybox", type=Path, required=True)
+    deployment_parser = commands.add_parser("deployment", help="manage retained EFI boot entries")
+    deployment_parser.add_argument("action", choices=("list", "trial", "select", "accept"))
+    deployment_parser.add_argument("device", type=Path)
+    deployment_parser.add_argument("release", nargs="?")
     plan_parser = commands.add_parser("plan")
     plan_parser.add_argument("artifact")
     plan_parser.add_argument("destination")
@@ -100,6 +124,40 @@ def main():
             if selected is None:
                 raise ValueError("Disk is unavailable. Run slate disks to list targets.")
             print(DiskPlan.create(selected, args.operation, args.filesystem).review())
+        elif args.command == "system-plan":
+            with args.configuration.open(encoding="utf-8") as source:
+                declaration = SystemDeclaration.parse(source.read(8193))
+            digest = declared_artifact(declaration, args.release_dir)
+            plan = plan_system(declaration, artifact_digest=digest)
+            print(plan["review"] if args.review_text else json.dumps(plan, indent=2))
+        elif args.command == "verify-plan":
+            reviewed = json.loads(args.plan.read_text(encoding="utf-8"))
+            if not isinstance(reviewed, dict) or not isinstance(reviewed.get("declaration"), dict):
+                raise ValueError("The reviewed plan has no declaration.")
+            declaration = SystemDeclaration(**reviewed["declaration"])
+            digest = declared_artifact(declaration, args.release_dir)
+            print(revalidate_plan(reviewed, artifact_digest=digest)["plan_id"])
+        elif args.command == "apply-system":
+            reviewed = json.loads(args.plan.read_text(encoding="utf-8"))
+            if not isinstance(reviewed, dict) or not isinstance(reviewed.get("declaration"), dict):
+                raise ValueError("The reviewed plan has no declaration.")
+            apply_disk(reviewed, args.release_dir, args.busybox, args.confirm)
+        elif args.command == "stage-system":
+            with args.configuration.open(encoding="utf-8") as source:
+                declaration = SystemDeclaration.parse(source.read(8193))
+            if declaration.operation != "entire-disk":
+                raise ValueError("Staging requires an installed-system declaration.")
+            with installed_disk(Path(declaration.device)) as (filesystem, boot, root_id):
+                active_file = Path("/run/quartz-active-release")
+                previous = active_file.read_text(encoding="ascii").strip() if active_file.is_file() else None
+                stage_retained(filesystem, boot, root_id, args.release_dir,
+                               args.busybox.resolve(strict=True), declaration, previous)
+        elif args.command == "deployment":
+            if (args.action == "list") != (args.release is None):
+                raise ValueError("Specify a release for trial, select, or accept.")
+            result = deployment_action(args.device, args.action, args.release)
+            if result is not None:
+                print(json.dumps(result, indent=2))
         elif args.command == "plan":
             plan = InstallPlan.create(args.artifact, args.destination, args.size_gib)
             print(json.dumps(asdict(plan), indent=2))
@@ -108,6 +166,14 @@ def main():
             apply(plan, args.deployer)
     except (OSError, ValueError, TypeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"slate: {error}\n")
+
+
+def declared_artifact(declaration, directory):
+    if declaration.operation == "format-disk":
+        return None
+    if directory is None or release_name(directory) != declaration.release:
+        raise ValueError("Supply --release-dir with the declared installation release.")
+    return release_fingerprint(directory, declaration.release)
 
 
 if __name__ == "__main__":

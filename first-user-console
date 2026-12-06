@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+while [ ! -f /var/lib/quartz/first-run/complete ]; do
+    if ! setsid --fork --wait --ctty /usr/libexec/quartz-first-user +            </dev/ttyS0 >/dev/ttyS0 2>&1; then
+        sleep 1
+    fi
+done

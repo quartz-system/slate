@@ -1,0 +1,52 @@
+#!/bin/busybox sh
+set -eu
+export PATH=/bin
+
+fail() {
+    echo "quartz installed boot: $*" >&2
+    exec busybox sleep 86400
+}
+
+busybox mount -t devtmpfs devtmpfs /dev || fail 'cannot mount /dev'
+busybox mount -t proc proc /proc || fail 'cannot mount /proc'
+busybox mount -t sysfs sysfs /sys || fail 'cannot mount /sys'
+busybox mount -t tmpfs -o mode=0755 tmpfs /run || fail 'cannot mount /run'
+busybox mount -t cgroup2 cgroup2 /sys/fs/cgroup || fail 'cannot mount cgroup v2'
+
+read -r release uuid < /deployment
+busybox printf '%s\n' "$release" > /run/quartz-active-release
+device=
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    for candidate in /dev/vd*; do
+        [ -b "$candidate" ] || continue
+        busybox mount -t btrfs -o "ro,rescue=nologreplay,subvol=@base/$release" \
+            "$candidate" /newroot 2>/dev/null || continue
+        if [ "$(busybox cat /newroot/etc/quartz/install-volume 2>/dev/null || :)" = "$uuid" ]; then
+            device=$candidate
+            busybox umount /newroot || fail 'cannot release the probe mount'
+            break 2
+        fi
+        busybox umount /newroot || fail 'cannot release unmatched volume'
+    done
+    busybox sleep 1
+done
+[ -n "$device" ] || fail 'cannot find the installed Btrfs volume'
+
+busybox mkdir -p /run/quartz-state
+busybox mount -t btrfs -o rw,subvol=@state "$device" /run/quartz-state ||
+    fail 'cannot mount system state'
+busybox mount -t btrfs -o "ro,subvol=@base/$release" "$device" /newroot ||
+    fail 'cannot mount the selected base'
+busybox mount -t btrfs -o rw,subvol=@home "$device" /newroot/home ||
+    fail 'cannot mount home'
+busybox mount -o bind "/run/quartz-state/etc/$release" /newroot/etc ||
+    fail 'cannot mount the deployment configuration'
+busybox mount -o bind /run/quartz-state/var /newroot/var ||
+    fail 'cannot mount writable system state'
+
+for directory in dev proc sys run; do
+    busybox mount --move "/$directory" "/newroot/$directory" ||
+        fail "cannot move $directory into the installed root"
+done
+exec busybox switch_root /newroot /usr/sbin/garnet \
+    /usr/libexec/quartz-core /etc/quartz/services.tsv

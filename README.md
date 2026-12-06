@@ -16,8 +16,77 @@ steps, and **Advanced** reveals extra storage controls in that grid.
 
 `python3 slate.py disks` lists the same targets in the CLI.
 `python3 slate.py disk-plan /dev/vdb --operation format-disk --filesystem ext4`
-reviews a format plan. The physical disk writer is pending, so these
-operations currently produce plans only.
+reviews a format plan. Format-only plans are read-only. The QEMU
+whole-disk mode can apply a reviewed plan from the administrator CLI.
+
+## Shared system declaration
+
+Save a declaration as `system.scm`. Use a device from `slate.py disks`
+and the name recorded in the chosen release directory.
+
+```scheme
+(quartz-system
+  (schema 1)
+  (profile "x86-64-qemu-gnome")
+  (release "gnome-demo-live")
+  (hostname "quartz")
+  (device "/dev/vdb")
+  (operation "entire-disk")
+  (filesystem "btrfs"))
+```
+
+```sh
+python3 slate.py system-plan system.scm --release-dir /path/to/release > reviewed.json
+python3 slate.py verify-plan reviewed.json --release-dir /path/to/release
+QUARTZ_INSTALL_RELEASE=/path/to/release python3 slate-gtk.py --system system.scm
+```
+
+The CLI prints the normalized plan as JSON. The GUI shows the same plan's
+review text. Both refresh the disk inventory before planning and refuse a
+blocked or missing disk. The plan ID binds the target fingerprint and
+release checksum manifest. `verify-plan` reads both inputs again and fails
+if they differ. It neither authorizes an install nor verifies the payload
+bytes. These commands only plan changes. The separate Buildroot deployment
+schema still belongs to quartz-system.
+
+## Install on a disposable QEMU disk
+
+Use a trusted local garnet release, a static x86-64 BusyBox, and the
+installer tools listed in `install_disk.py`. Slate can save the reviewed
+plan from the GTK window. Review the chosen disk and copy the plan ID
+before running the writer as an administrator.
+
+```sh
+sudo python3 slate.py apply-system reviewed.json \
+    --release-dir /path/to/release --busybox /path/to/busybox \
+    --confirm REVIEWED_PLAN_ID
+```
+
+The writer erases the reviewed virtio disk. It verifies the release bytes
+and rechecks the disk before partitioning. Boot the disk with x86-64
+OVMF firmware after detaching the installer. The graphical Apply button
+still needs the privileged platform integration.
+
+## Retained deployments
+
+With the installed disk available, use `deployment list` to inspect the
+current default and retained releases. `stage-system` adds a verified local
+release and keeps the existing default. Use `deployment trial` for a
+one-boot trial, `deployment accept` to accept the running trial, or
+`deployment select` to pick a retained default offline. These administrator
+commands require a kernel with FAT support. Earlier releases can also be
+selected in the EFI boot menu.
+
+```sh
+sudo python3 slate.py deployment list /dev/vda
+sudo python3 slate.py stage-system system.scm --release-dir /path/to/update \
+    --busybox /path/to/busybox
+sudo python3 slate.py deployment trial /dev/vda release-b
+```
+
+An optional `(bash "BUILD-ID")` selects a Bash build already included
+in the release. The system package manager still needs to supply and
+verify subsystem packages independently.
 
 The development CLI can use quartz-deploy to create a new Btrfs QEMU
 image and stage a checksum-verified release.
@@ -37,11 +106,20 @@ deployment helper that verifies the disk again immediately before writing.
 Account creation, locale and time preferences, and default gem
 provisioning belong to the installed system's first-run flow. The
 pre-installation plan contains only release and disk information. The
-current GNOME development artifact still contains its existing preview
-account. First-run account provisioning on the installed system is
-pending.
+earlier GNOME development artifact contains its existing preview
+account. An account-free payload marked with `first-run-required`
+starts a first-user prompt on the QEMU serial console. A graphical
+first-run flow remains pending.
 
-ISO boot, manual partitioning, and the source-build option remain pending.
+## Scheme GTK prototype
+
+Build the review screen in `scheme-ui` after building the quartz CLI
+and its patched TinyScheme reader. The screen accepts the review text
+from `system-plan --review-text`. It is a prototype for evaluating
+the GTK binding before migrating Slate.
+
+The official installer ISO, manual partitioning, and the source-build
+option remain pending.
 
 ## Live GNOME integration
 
