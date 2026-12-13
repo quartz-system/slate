@@ -10,7 +10,7 @@ import tempfile
 RELEASE = re.compile(r"[A-Za-z0-9_-]+")
 
 
-def menu_text(releases, default):
+def menu_text(releases, default, *, legacy=False):
     if not releases or default not in releases or len(set(releases)) != len(releases):
         raise ValueError("The boot menu requires unique releases and a retained default.")
     if not all(RELEASE.fullmatch(name) for name in releases):
@@ -26,8 +26,9 @@ def menu_text(releases, default):
             "  fi",
             "fi"]
     for name in releases:
+        selection = "" if legacy else f" quartz.release={name}"
         rows += [f"menuentry 'quartz {name}' --id {name} {{",
-                 f"  linux /quartz/{name}/linux console=tty0 console=ttyS0",
+                 f"  linux /quartz/{name}/linux console=tty0 console=ttyS0{selection}",
                  f"  initrd /quartz/{name}/initramfs.gz", "}"]
     return "\n".join(rows) + "\n"
 
@@ -59,7 +60,8 @@ def read_menu(boot):
     text = (boot / "quartz" / "menu.cfg").read_text(encoding="ascii")
     default = re.search(r"(?m)^# quartz-default ([A-Za-z0-9_-]+)$", text)
     releases = re.findall(r"(?m)^# quartz-release ([A-Za-z0-9_-]+)$", text)
-    if not default or text != menu_text(releases, default[1]):
+    if not default or text not in (menu_text(releases, default[1]),
+                                    menu_text(releases, default[1], legacy=True)):
         raise ValueError("The installed boot menu is not a quartz-generated menu.")
     return releases, default[1]
 

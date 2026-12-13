@@ -8,6 +8,7 @@ fail() {
 }
 
 busybox mount -t devtmpfs devtmpfs /dev || fail 'cannot mount /dev'
+exec </dev/console >/dev/console 2>&1
 busybox mount -t proc proc /proc || fail 'cannot mount /proc'
 busybox mount -t sysfs sysfs /sys || fail 'cannot mount /sys'
 busybox mount -t tmpfs -o mode=0755 tmpfs /run || fail 'cannot mount /run'
@@ -37,6 +38,22 @@ busybox mount -t btrfs -o rw,subvol=@state "$device" /run/quartz-state ||
     fail 'cannot mount system state'
 busybox mount -t btrfs -o "ro,subvol=@base/$release" "$device" /newroot ||
     fail 'cannot mount the selected base'
+root_identity=/newroot/usr/lib/quartz/boot-identity
+if [ -f /boot-identity ] || [ -f "$root_identity" ]; then
+    read -r command_line < /proc/cmdline
+    case " $command_line " in
+        *" quartz.release=$release "*) ;;
+        *) fail 'EFI entry and initramfs select different releases' ;;
+    esac
+    busybox cmp -s /boot-identity "$root_identity" || fail 'initramfs and root identities differ'
+    read -r locked_release locked_uuid build version kernel_digest manifest_digest < /boot-identity
+    [ "$locked_release" = "$release" ] && [ "$locked_uuid" = "$uuid" ] ||
+        fail 'initramfs identity differs from its deployment'
+    [ "$(busybox uname -r)" = "$version" ] || fail 'running kernel differs from kernel.lock'
+    busybox cp /boot-identity /run/quartz-boot-identity
+    printf 'quartz installed boot: verified release=%s kernel=%s build=%s manifest=%s\n' \
+        "$release" "$version" "$build" "$manifest_digest"
+fi
 busybox mount -t btrfs -o rw,subvol=@home "$device" /newroot/home ||
     fail 'cannot mount home'
 busybox mount -o bind "/run/quartz-state/etc/$release" /newroot/etc ||

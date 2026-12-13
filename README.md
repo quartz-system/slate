@@ -67,6 +67,23 @@ and rechecks the disk before partitioning. Boot the disk with x86-64
 OVMF firmware after detaching the installer. The graphical Apply button
 still needs the privileged platform integration.
 
+## Boot with a Scheme kernel lock
+
+Include the master manager's `kernel.lock` in the release directory and
+list it in `SHA256SUMS` with `kernel`, `rootfs.tar`, and `release`.
+The lock uses the `kernel-lock-1` row emitted by the
+[quartz kernel fixture](https://github.com/quartz-system/quartz-system/tree/main/board/kernel-fixture).
+Slate checks that the lock targets x86-64 QEMU and names the verified
+kernel digest before writing or updating the disk.
+
+Each locked EFI entry selects a generation and its kernel and initramfs.
+Early boot compares that selection, the running kernel release, and the
+identity in the initramfs with the identity in the read-only Btrfs root.
+A mismatch stops boot before handing control to the installed init.
+Look for `quartz installed boot: verified` on the serial console and
+`/run/quartz-boot-identity` in the running guest. Legacy artifacts
+without a lock remain bootable.
+
 ## Retained deployments
 
 With the installed disk available, use `deployment list` to inspect the

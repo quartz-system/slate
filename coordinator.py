@@ -15,6 +15,8 @@ FIELD = re.compile(r'\s*\(([a-z][a-z-]*)\s+("(?:[^"\\\x00-\x1f]|\\["\\])*"|[0-9]
 HEADER = re.compile(r'\s*\(quartz-system(?=\s|\))', re.ASCII)
 FIELDS = ("schema", "profile", "release", "hostname", "device", "operation", "filesystem")
 OPTIONAL_FIELDS = ("bash",)
+RELEASE_FILES = ("kernel", "rootfs.tar", "release")
+KERNEL_LOCK = "kernel.lock"
 
 
 @dataclass(frozen=True)
@@ -83,12 +85,22 @@ def release_fingerprint(directory, expected):
         raise ValueError("The installation release differs from the declaration.")
     with (directory / "SHA256SUMS").open("rb") as source:
         contents = source.read(1025)
-    matches = [re.fullmatch(rb"[0-9a-f]{64}  (kernel|rootfs\.tar|release)", line)
-               for line in contents.splitlines()]
-    if len(contents) > 1024 or len(matches) != 3 or not all(matches) or \
-            len({match[1] for match in matches}) != 3:
-        raise ValueError("The release manifest must list the kernel, rootfs.tar, and release hashes.")
+    manifest = parse_release_manifest(contents)
+    if (directory / KERNEL_LOCK).exists() != (KERNEL_LOCK in manifest):
+        raise ValueError("kernel.lock must be present exactly when listed in SHA256SUMS.")
     return hashlib.sha256(contents).hexdigest()
+
+
+def parse_release_manifest(contents):
+    """Accept the legacy payload and an optional, manifest-bound Scheme lock."""
+    matches = [re.fullmatch(rb"([0-9a-f]{64})  (kernel|rootfs\.tar|release|kernel\.lock)", line)
+               for line in contents.splitlines()]
+    if len(contents) > 1024 or not all(matches):
+        raise ValueError("Invalid release SHA256SUMS.")
+    manifest = {match[2].decode("ascii"): match[1].decode("ascii") for match in matches}
+    if len(manifest) != len(matches) or not set(RELEASE_FILES).issubset(manifest):
+        raise ValueError("The release manifest must list the kernel, rootfs.tar, and release hashes once.")
+    return manifest
 
 
 def canonical_json(value):

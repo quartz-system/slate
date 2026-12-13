@@ -9,12 +9,12 @@ import os
 from pathlib import Path
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 import time
 
-from coordinator import SystemDeclaration, release_fingerprint, revalidate_plan
+from coordinator import (KERNEL_LOCK, RELEASE_FILES, SystemDeclaration, parse_release_manifest,
+                         release_fingerprint, revalidate_plan)
 from boot_menu import publish_menu
 from storage import device_id, read
 
@@ -38,10 +38,51 @@ def mounted(device, destination, *options):
         run("umount", destination)
 
 
+def snapshot_release(source, destination):
+    destination.mkdir()
+    lock = source / KERNEL_LOCK
+    files = (*RELEASE_FILES, "SHA256SUMS")
+    if lock.exists() or lock.is_symlink():
+        files += (KERNEL_LOCK,)
+    for name in files:
+        path = source / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Missing regular release file: {name}")
+        shutil.copyfile(path, destination / name)
+
+
+def kernel_lock(directory, kernel_digest):
+    path = directory / KERNEL_LOCK
+    if not path.exists():
+        return None
+    with path.open("rb") as source:
+        contents = source.read(513)
+    match = re.fullmatch(
+        rb"kernel-lock-1\tx86-64-qemu\t([a-zA-Z0-9][a-zA-Z0-9_.+-]*)"
+        rb"\t([a-zA-Z0-9][a-zA-Z0-9_.+-]*)\t([0-9a-f]{64})\t[0-9a-f]{64}\n",
+        contents,
+    )
+    if len(contents) > 512 or match is None:
+        raise ValueError("Invalid x86-64 QEMU kernel.lock.")
+    if match[3].decode("ascii") != kernel_digest:
+        raise ValueError("The release kernel differs from the selected kernel.lock.")
+    return tuple(field.decode("ascii") for field in match.groups())
+
+
+def boot_identity(artifact, release, root_id):
+    manifest = (artifact / "SHA256SUMS").read_bytes()
+    lock = kernel_lock(artifact, parse_release_manifest(manifest)["kernel"])
+    if lock is None:
+        return None
+    build, version, kernel_digest = lock
+    return (f"{release} {root_id} {build} {version} {kernel_digest} "
+            f"{hashlib.sha256(manifest).hexdigest()}\n")
+
+
 def verify_release(directory, expected, bash=""):
     digest = release_fingerprint(directory, expected)
-    for row in (directory / "SHA256SUMS").read_text(encoding="ascii").splitlines():
-        checksum, name = row.split("  ", 1)
+    manifest = parse_release_manifest((directory / "SHA256SUMS").read_bytes())
+    for name, checksum in manifest.items():
         path = directory / name
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"Missing regular release file: {name}")
@@ -50,6 +91,7 @@ def verify_release(directory, expected, bash=""):
                 raise ValueError(f"Release checksum failed: {name}")
     if release_fingerprint(directory, expected) != digest:
         raise ValueError("Release manifest changed during verification.")
+    kernel_lock(directory, manifest["kernel"])
     with subprocess.Popen(("tar", "-tf", directory / "rootfs.tar"),
                           text=True, stdout=subprocess.PIPE) as listing:
         files = {line.strip().removeprefix("./") for line in listing.stdout}
@@ -88,11 +130,13 @@ def prepare_boot(build, artifact, busybox, release, root_id, esp_id=None):
     for name in ("bin", "dev", "proc", "sys", "run", "newroot"):
         (initrd / name).mkdir(parents=True, exist_ok=True)
     shutil.copy2(busybox, initrd / "bin" / "busybox")
-    os.mknod(initrd / "dev" / "console", stat.S_IFCHR | 0o600, os.makedev(5, 1))
     boot_script = initrd / "init"
     shutil.copyfile(Path(__file__).with_name("installed-init"), boot_script)
     boot_script.chmod(0o755)
     (initrd / "deployment").write_text(f"{release} {root_id}\n", encoding="ascii")
+    identity = boot_identity(artifact, release, root_id)
+    if identity is not None:
+        (initrd / "boot-identity").write_text(identity, encoding="ascii")
     entries = sorted(str(entry.relative_to(initrd)) for entry in initrd.rglob("*"))
     archive = run("cpio", "--null", "--quiet", "-o", "-H", "newc", cwd=initrd,
                   input=("\0".join(entries) + "\0").encode(), stdout=subprocess.PIPE).stdout
@@ -162,6 +206,11 @@ def populate_base(temporary, artifact, declaration, plan, root_id,
                            "/usr/libexec/quartz-first-user-console\n")
     configuration = state / "etc" / declaration.release
     (temporary / "etc" / "quartz" / "install-volume").write_text(root_id + "\n", encoding="ascii")
+    identity = boot_identity(artifact, declaration.release, root_id)
+    if identity is not None:
+        boot_record = temporary / "usr/lib/quartz/boot-identity"
+        boot_record.parent.mkdir(parents=True, exist_ok=True)
+        boot_record.write_text(identity, encoding="ascii")
     copies = [("etc", configuration)]
     if previous is None:
         copies += [("var", state / "var"), ("home", home)]
@@ -259,12 +308,7 @@ def apply_disk(reviewed, release_dir, busybox, confirmation):
         work = Path(tempfile.mkdtemp(prefix="quartz-install-"))
         try:
             artifact = work / "release"
-            artifact.mkdir()
-            for name in ("kernel", "rootfs.tar", "release", "SHA256SUMS"):
-                source = release_dir / name
-                if source.is_symlink() or not source.is_file():
-                    raise ValueError(f"Missing regular release file: {name}")
-                shutil.copyfile(source, artifact / name)
+            snapshot_release(release_dir, artifact)
             digest = verify_release(artifact, declaration.release, declaration.bash)
             # Hold the device lock through revalidation and publication.
             with target.open("rb") as disk:

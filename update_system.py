@@ -10,7 +10,8 @@ import shutil
 import tempfile
 
 from boot_menu import publish_menu, read_menu, select_retained, set_trial
-from install_disk import filesystem_id, mounted, prepare_boot, run, stage_base, verify_release, wait_for_partitions
+from install_disk import (filesystem_id, mounted, prepare_boot, run, snapshot_release,
+                          stage_base, verify_release, wait_for_partitions)
 
 
 @contextmanager
@@ -52,12 +53,7 @@ def stage_retained(filesystem, boot, root_id, artifact, busybox, declaration, pr
     with tempfile.TemporaryDirectory(prefix="quartz-stage-") as directory:
         work = Path(directory)
         snapshot = work / "artifact"
-        snapshot.mkdir()
-        for name in ("release", "kernel", "rootfs.tar", "SHA256SUMS"):
-            source = artifact / name
-            if source.is_symlink() or not source.is_file():
-                raise ValueError(f"Missing regular release file: {name}")
-            shutil.copyfile(source, snapshot / name)
+        snapshot_release(artifact, snapshot)
         digest = verify_release(snapshot, declaration.release, declaration.bash)
         record = {"artifact_digest": digest, "parent": previous}
         base = filesystem / "@base" / declaration.release
